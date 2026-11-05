@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "tsc",
+    "test": "npm run build && node --test tests/matching.service.test.cjs tests/interview.service.test.cjs",
+    "test:integration": "npm run build && node --test tests/step13-integration.test.cjs",
+    "test:interview:integration": "npm run build && node --test tests/step14-integration.test.cjs",
     "start": "node dist/server.js"
   },
   "keywords": [],

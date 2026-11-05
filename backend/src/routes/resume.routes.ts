@@ -1,6 +1,6 @@
 import { Router } from "express";
 import multer from "multer";
-import { parseUploadedResume, uploadResume } from "../controllers/resume.controller";
+import { listResumes, parseUploadedResume, uploadResume } from "../controllers/resume.controller";
 import authenticate from "../middleware/auth.middleware";
 
 const router = Router();
@@ -25,6 +25,7 @@ const upload = multer({
 });
 
 router.post("/:id/parse", authenticate, parseUploadedResume);
+router.get("/", authenticate, listResumes);
 
 router.post("/upload", authenticate, (req, res, next) => {
     upload.single("resume")(req, res, (error: unknown) => {

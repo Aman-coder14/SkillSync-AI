@@ -1,0 +1,7 @@
+BEGIN;
+
+ALTER TABLE questions
+    ADD COLUMN IF NOT EXISTS source TEXT,
+    ADD COLUMN IF NOT EXISTS objective TEXT;
+
+COMMIT;

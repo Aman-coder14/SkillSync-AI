@@ -7,6 +7,23 @@ import { AIConfigurationError, AIProviderError, AIResponseError, parseResume } f
 const PDF_SIGNATURE = Buffer.from("%PDF-");
 const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
+export const listResumes: RequestHandler = async (req, res) => {
+    if (!req.userId) {
+        return res.status(401).json({ error: "Authentication required" });
+    }
+
+    try {
+        const result = await pool.query(
+            `SELECT id, file_name, created_at, parsed_data IS NOT NULL AS is_parsed
+             FROM resumes WHERE user_id = $1 ORDER BY created_at DESC`,
+            [req.userId]
+        );
+        return res.json({ resumes: result.rows });
+    } catch {
+        return res.status(500).json({ error: "Resumes could not be loaded" });
+    }
+};
+
 export const uploadResume: RequestHandler = async (req, res) => {
     if (!req.userId) {
         return res.status(401).json({ error: "Authentication required" });

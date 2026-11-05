@@ -4,6 +4,7 @@ import { useAuth } from "./context/AuthContext";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { RegisterPage } from "./pages/RegisterPage";
+import { InterviewReportPage } from "./pages/InterviewReportPage";
 
 function SessionCheck() {
     return (
@@ -53,6 +54,7 @@ function App() {
             <Route path="/login" element={<GuestRoute><LoginPage /></GuestRoute>} />
             <Route path="/register" element={<GuestRoute><RegisterPage /></GuestRoute>} />
             <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
+            <Route path="/interviews/:id/report" element={<ProtectedRoute><InterviewReportPage /></ProtectedRoute>} />
             <Route path="*" element={<HomeRedirect />} />
         </Routes>
     );

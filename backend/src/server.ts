@@ -4,18 +4,39 @@ import dotenv from "dotenv";
 import pool from "./config/database";
 import authRoutes from "./routes/auth.routes";
 import resumeRoutes from "./routes/resume.routes";
+import jobRoutes from "./routes/job.routes";
+import interviewRoutes from "./routes/interview.routes";
 
 dotenv.config();
 
 const app = express();
+const configuredFrontendOrigin = process.env.FRONTEND_URL || "http://localhost:5173";
+const allowedFrontendOrigins = new Set([configuredFrontendOrigin]);
+
+try {
+    const frontendUrl = new URL(configuredFrontendOrigin);
+    if (frontendUrl.hostname === "localhost" || frontendUrl.hostname === "127.0.0.1") {
+        for (const hostname of ["localhost", "127.0.0.1"]) {
+            const localUrl = new URL(frontendUrl);
+            localUrl.hostname = hostname;
+            allowedFrontendOrigins.add(localUrl.origin);
+        }
+    }
+} catch {
+    throw new Error("FRONTEND_URL must be a valid origin");
+}
 
 app.use(cors({
-    origin: process.env.FRONTEND_URL || "http://localhost:5173"
+    origin: (origin, callback) => {
+        callback(null, !origin || allowedFrontendOrigins.has(origin));
+    }
 }));
 
 app.use(express.json());
 app.use("/api/auth", authRoutes);
 app.use("/api/resumes", resumeRoutes);
+app.use("/api/jobs", jobRoutes);
+app.use("/api/interviews", interviewRoutes);
 
 app.get("/api/health", (req, res) => {
     res.json({

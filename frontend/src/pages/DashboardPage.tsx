@@ -2,7 +2,10 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { getAuthErrorMessage } from "../services/auth";
+import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
+import { useTextToSpeech } from "../hooks/useTextToSpeech";
 import { analyzeJob, listJobs, matchJob, type JobMatch, type SavedJob } from "../services/jobs";
+import { createInterview, getNextQuestion, submitInterviewAnswer, type AnswerEvaluation, type InterviewRecord, type InterviewQuestion, type InterviewState } from "../services/interviews";
 import { listResumes, parseUploadedResume, uploadResume, type CandidateProfile, type ResumeOption, type UploadedResume } from "../services/resumes";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -28,6 +31,30 @@ export function DashboardPage() {
     const [isAnalyzingJob, setIsAnalyzingJob] = useState(false);
     const [isMatching, setIsMatching] = useState(false);
     const [jobNotice, setJobNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+    const [interviewResumeId, setInterviewResumeId] = useState("");
+    const [interviewJobId, setInterviewJobId] = useState("");
+    const [interview, setInterview] = useState<InterviewRecord | null>(null);
+    const [interviewQuestion, setInterviewQuestion] = useState<InterviewQuestion | null>(null);
+    const [interviewEvaluation, setInterviewEvaluation] = useState<AnswerEvaluation | null>(null);
+    const [interviewAnswer, setInterviewAnswer] = useState("");
+    const [interviewAction, setInterviewAction] = useState<InterviewState["nextAction"] | null>(null);
+    const [interviewNotice, setInterviewNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+    const [isStartingInterview, setIsStartingInterview] = useState(false);
+    const [isSubmittingAnswer, setIsSubmittingAnswer] = useState(false);
+    const [isGeneratingQuestion, setIsGeneratingQuestion] = useState(false);
+    const speech = useSpeechRecognition();
+    const questionAudio = useTextToSpeech();
+    const speechBaseAnswer = useRef("");
+
+    useEffect(() => {
+        return () => questionAudio.stop();
+    }, [interviewQuestion?.id, questionAudio.stop]);
+
+    useEffect(() => {
+        if (!speech.transcript) return;
+        const separator = speechBaseAnswer.current && !/\s$/.test(speechBaseAnswer.current) ? " " : "";
+        setInterviewAnswer(`${speechBaseAnswer.current}${separator}${speech.transcript}`);
+    }, [speech.transcript]);
 
     useEffect(() => {
         let isMounted = true;
@@ -35,7 +62,9 @@ export function DashboardPage() {
             if (!isMounted) return;
             setResumes(resumeItems);
             setSelectedResumeId(resumeItems.find((resume) => resume.is_parsed)?.id ?? "");
+            setInterviewResumeId(resumeItems.find((resume) => resume.is_parsed)?.id ?? "");
             setJobs(jobItems);
+            setInterviewJobId(jobItems.find((job) => Boolean(job.parsed_data))?.id ?? "");
             if (jobItems[0]) {
                 setActiveJob(jobItems[0]);
                 setJobTitle(jobItems[0].title);
@@ -149,6 +178,71 @@ export function DashboardPage() {
             setSelectedResumeId(selectedJob.match_resume_id);
         }
         setJobNotice(null);
+    }
+
+    async function handleStartInterview() {
+        if (!interviewResumeId || !interviewJobId) return;
+        setIsStartingInterview(true);
+        setInterviewNotice(null);
+        setInterviewEvaluation(null);
+        setInterviewQuestion(null);
+        setInterviewAnswer("");
+        speech.stopListening(true);
+        speech.clearTranscript();
+        speechBaseAnswer.current = "";
+        try {
+            const created = await createInterview({ resumeId: interviewResumeId, jobId: interviewJobId });
+            setInterview(created);
+            setInterviewAction(created.interview_state.nextAction);
+            const firstTurn = await getNextQuestion(created.id);
+            setInterviewQuestion(firstTurn.question);
+            setInterview((current) => current ? { ...current, interview_state: firstTurn.state } : current);
+            setInterviewNotice({ type: "success", text: "Interview started." });
+        } catch (error) {
+            setInterviewNotice({ type: "error", text: getAuthErrorMessage(error, "Interview could not be started. Please try again.") });
+        } finally {
+            setIsStartingInterview(false);
+        }
+    }
+
+    async function handleSubmitInterviewAnswer(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (!interview || !interviewQuestion || !interviewAnswer.trim()) return;
+        speech.stopListening(true);
+        speech.clearTranscript();
+        setIsSubmittingAnswer(true);
+        setInterviewNotice(null);
+        try {
+            const result = await submitInterviewAnswer(interview.id, { questionId: interviewQuestion.id, answerText: interviewAnswer.trim() });
+            setInterviewEvaluation(result.evaluation);
+            setInterviewAction(result.nextAction);
+            setInterview((current) => current ? { ...current, status: result.status, interview_state: result.state } : current);
+            setInterviewQuestion(null);
+            setInterviewAnswer("");
+            if (result.status === "completed") {
+                navigate(`/interviews/${encodeURIComponent(interview.id)}/report`);
+            }
+        } catch (error) {
+            setInterviewNotice({ type: "error", text: getAuthErrorMessage(error, "Answer could not be submitted. Please try again.") });
+        } finally {
+            setIsSubmittingAnswer(false);
+        }
+    }
+
+    async function handleGenerateNextQuestion() {
+        if (!interview) return;
+        setIsGeneratingQuestion(true);
+        setInterviewNotice(null);
+        try {
+            const nextTurn = await getNextQuestion(interview.id);
+            setInterviewQuestion(nextTurn.question);
+            setInterview((current) => current ? { ...current, interview_state: nextTurn.state } : current);
+            setInterviewEvaluation(null);
+        } catch (error) {
+            setInterviewNotice({ type: "error", text: getAuthErrorMessage(error, "Next question could not be generated. Please try again.") });
+        } finally {
+            setIsGeneratingQuestion(false);
+        }
     }
 
     return (
@@ -364,6 +458,173 @@ export function DashboardPage() {
                             )}
                         </section>
                     )}
+                </section>
+                <section className="interview-section" aria-labelledby="interview-heading">
+                    <div className="resume-section__heading">
+                        <div>
+                            <p className="eyebrow">Adaptive practice</p>
+                            <h2 id="interview-heading">Interview</h2>
+                        </div>
+                    </div>
+                    <div className="interview-controls">
+                        <div className="form-field">
+                            <label htmlFor="interview-resume">Parsed resume</label>
+                            <select id="interview-resume" value={interviewResumeId} onChange={(event) => setInterviewResumeId(event.target.value)} disabled={isStartingInterview || isSubmittingAnswer || isGeneratingQuestion}>
+                                <option value="">Choose a parsed resume</option>
+                                {resumes.filter((resume) => resume.is_parsed).map((resume) => <option key={resume.id} value={resume.id}>{resume.file_name}</option>)}
+                            </select>
+                        </div>
+                        <div className="form-field">
+                            <label htmlFor="interview-job">Analyzed job</label>
+                            <select id="interview-job" value={interviewJobId} onChange={(event) => setInterviewJobId(event.target.value)} disabled={isStartingInterview || isSubmittingAnswer || isGeneratingQuestion}>
+                                <option value="">Choose an analyzed job</option>
+                                {jobs.filter((job) => Boolean(job.parsed_data)).map((job) => <option key={job.id} value={job.id}>{job.title}{job.company ? ` · ${job.company}` : ""}</option>)}
+                            </select>
+                        </div>
+                        <button className="auth-submit" type="button" onClick={handleStartInterview} disabled={!interviewResumeId || !interviewJobId || isStartingInterview || isSubmittingAnswer || isGeneratingQuestion}>
+                            {isStartingInterview ? "Starting interview…" : "Start Interview"}
+                        </button>
+                    </div>
+                    {interviewNotice && <p className={`form-message form-message--${interviewNotice.type}`} role="status">{interviewNotice.text}</p>}
+                    {interview && (
+                        <div className="interview-session">
+                            {interview.status === "completed" && (
+                                <div className="interview-complete">
+                                    <p>Your interview is complete. Your final report is ready to view.</p>
+                                    <button className="auth-submit" type="button" onClick={() => navigate(`/interviews/${encodeURIComponent(interview.id)}/report`)}>
+                                        View Final Report
+                                    </button>
+                                </div>
+                            )}
+                            <div className="interview-progress">
+                                <span>Progress</span>
+                                <progress value={interview.interview_state.progress} max="100" />
+                                <span>{interview.interview_state.progress}%</span>
+                                <span>{interview.interview_state.questionsAnswered} answered</span>
+                            </div>
+                            {interviewQuestion && (
+                                <form className="interview-question" onSubmit={handleSubmitInterviewAnswer}>
+                                    <div className="interview-question__meta">
+                                        <span>{interviewQuestion.topic}</span>
+                                        <span>{interviewQuestion.difficulty}</span>
+                                        <span>{interviewQuestion.type.replaceAll("_", " ")}</span>
+                                    </div>
+                                    <div className="interview-question__prompt">
+                                        <h3>{interviewQuestion.questionText}</h3>
+                                        <button
+                                            className={`sign-out interview-speaker${questionAudio.isSpeaking ? " interview-speaker--speaking" : ""}`}
+                                            type="button"
+                                            onClick={() => {
+                                                if (questionAudio.isSpeaking) questionAudio.stop();
+                                                else questionAudio.speak(interviewQuestion.questionText);
+                                            }}
+                                            disabled={!questionAudio.supported || isSubmittingAnswer || speech.isListening}
+                                            aria-pressed={questionAudio.isSpeaking}
+                                            aria-label={questionAudio.isSpeaking ? "Stop reading question" : "Read question aloud"}
+                                        >
+                                            <span aria-hidden="true">{questionAudio.isSpeaking ? "■" : "▶"}</span>
+                                            {questionAudio.isSpeaking ? "Stop speaking" : "Read aloud"}
+                                        </button>
+                                    </div>
+                                    {questionAudio.isSpeaking && (
+                                        <p className="interview-speaking-status" role="status" aria-live="polite">
+                                            <span className="interview-speaking-status__dot" aria-hidden="true" />
+                                            Speaking…
+                                        </p>
+                                    )}
+                                    {!questionAudio.supported && (
+                                        <p className="interview-speech-error" role="status">Speech playback is not supported in this browser. You can continue reading the question.</p>
+                                    )}
+                                    {questionAudio.error && <p className="interview-speech-error" role="status">{questionAudio.error}</p>}
+                                    <p>{interviewQuestion.objective}</p>
+                                    <div className="form-field">
+                                        <label htmlFor="interview-answer">Your answer</label>
+                                        <textarea id="interview-answer" value={interviewAnswer} onChange={(event) => {
+                                            if (speech.isListening) {
+                                                speech.stopListening(true);
+                                                speech.clearTranscript();
+                                            }
+                                            speechBaseAnswer.current = event.target.value;
+                                            setInterviewAnswer(event.target.value);
+                                        }} maxLength={20_000} rows={6} required disabled={isSubmittingAnswer} />
+                                        <div className="interview-microphone">
+                                            <button
+                                                className={`sign-out interview-microphone__button${speech.isListening ? " interview-microphone__button--listening" : ""}`}
+                                                type="button"
+                                                onClick={() => {
+                                                    if (speech.isListening) {
+                                                        speech.stopListening();
+                                                    } else {
+                                                        if (questionAudio.isSpeaking) questionAudio.stop();
+                                                        speechBaseAnswer.current = interviewAnswer;
+                                                        speech.startListening();
+                                                    }
+                                                }}
+                                                disabled={!speech.supported || isSubmittingAnswer}
+                                                aria-pressed={speech.isListening}
+                                                aria-label={speech.isListening ? "Stop speech recognition" : "Start speech recognition"}
+                                            >
+                                                <span aria-hidden="true">{speech.isListening ? "■" : "🎙"}</span>
+                                                {speech.isListening ? "Stop listening" : "Use microphone"}
+                                            </button>
+                                            <button
+                                                className="sign-out interview-microphone__clear"
+                                                type="button"
+                                                onClick={() => {
+                                                    speech.stopListening(true);
+                                                    speech.clearTranscript();
+                                                    setInterviewAnswer(speechBaseAnswer.current);
+                                                }}
+                                                disabled={isSubmittingAnswer || (!speech.isListening && !speech.transcript)}
+                                            >
+                                                Clear voice transcript
+                                            </button>
+                                            {!speech.supported && <span className="field-hint">Speech recognition is not supported in this browser. You can still type your answer.</span>}
+                                            {speech.error && <span className="interview-speech-error" role="status">{speech.error}</span>}
+                                            {speech.isListening && (
+                                                <span className="interview-listening-status" role="status" aria-live="polite">
+                                                    <span className="interview-listening-status__dot" aria-hidden="true" />
+                                                    Listening… speak your answer. You can edit the transcript or stop at any time.
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <button className="auth-submit" type="submit" disabled={!interviewAnswer.trim() || isSubmittingAnswer}>
+                                        {isSubmittingAnswer ? "Evaluating answer…" : "Submit Answer"}
+                                    </button>
+                                </form>
+                            )}
+                            {interviewEvaluation && (
+                                <section className="interview-evaluation" aria-labelledby="interview-evaluation-heading">
+                                    <div className="interview-evaluation__score">
+                                        <h3 id="interview-evaluation-heading">Answer evaluation</h3>
+                                        <strong>{interviewEvaluation.score}/100</strong>
+                                    </div>
+                                    <p>{interviewEvaluation.reasoningSummary}</p>
+                                    <dl className="interview-dimensions">
+                                        <div><dt>Technical accuracy</dt><dd>{interviewEvaluation.technicalAccuracy}</dd></div>
+                                        <div><dt>Relevance</dt><dd>{interviewEvaluation.relevance}</dd></div>
+                                        <div><dt>Depth</dt><dd>{interviewEvaluation.depth}</dd></div>
+                                        <div><dt>Communication</dt><dd>{interviewEvaluation.communication}</dd></div>
+                                    </dl>
+                                    <div className="job-analysis__grid">
+                                        <section className="resume-profile__section"><h4>Evidence</h4>{interviewEvaluation.evidence.length ? <ul>{interviewEvaluation.evidence.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul> : <p>No specific evidence identified</p>}</section>
+                                        <section className="resume-profile__section"><h4>Strengths</h4>{interviewEvaluation.strengths.length ? <ul>{interviewEvaluation.strengths.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul> : <p>None identified</p>}</section>
+                                        <section className="resume-profile__section"><h4>Areas to develop</h4>{interviewEvaluation.weaknesses.length ? <ul>{interviewEvaluation.weaknesses.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul> : <p>None identified</p>}</section>
+                                        <section className="resume-profile__section"><h4>Missing evidence</h4>{interviewEvaluation.missingEvidence.length ? <ul>{interviewEvaluation.missingEvidence.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul> : <p>None identified</p>}</section>
+                                        {interviewEvaluation.claimEvidence.length > 0 && <section className="resume-profile__section"><h4>Resume claim evidence</h4><ul>{interviewEvaluation.claimEvidence.map((item, index) => <li key={`${item.claim}-${index}`}><strong>{item.status.replaceAll("_", " ")}</strong><span>{item.claim}: {item.evidence}</span></li>)}</ul></section>}
+                                    </div>
+                                </section>
+                            )}
+                            {interviewAction && <p className="interview-next-action"><strong>Next action: {interviewAction.type.replaceAll("_", " ")}</strong><span>{interviewAction.reason}</span></p>}
+                            {interview && !interviewQuestion && interviewEvaluation && (
+                                <button className="auth-submit" type="button" onClick={handleGenerateNextQuestion} disabled={isGeneratingQuestion || isSubmittingAnswer}>
+                                    {isGeneratingQuestion ? "Generating question…" : "Generate Next Question"}
+                                </button>
+                            )}
+                        </div>
+                    )}
+                    {!resumes.some((resume) => resume.is_parsed) && <p className="field-hint">Parse a resume and analyze a job before starting an interview.</p>}
                 </section>
             </section>
         </main>
