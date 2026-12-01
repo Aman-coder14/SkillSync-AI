@@ -73,6 +73,28 @@ test("retries transient Gemini failures before falling back", async () => {
     assert.deepEqual(delays, [500, 1_000, 2_000]);
 });
 
+test("retries repeated Gemini 503 responses and then falls back to Groq", async () => {
+    let geminiCalls = 0;
+    let groqCalls = 0;
+    const delays = [];
+    const result = await routeWithGeminiFallback(routerOptions({
+        callGemini: async () => {
+            geminiCalls += 1;
+            throw providerError(503);
+        },
+        callGroq: async () => {
+            groqCalls += 1;
+            return { result: "groq" };
+        },
+        wait: async (delay) => { delays.push(delay); }
+    }));
+
+    assert.deepEqual(result, { result: "groq" });
+    assert.equal(geminiCalls, 4);
+    assert.equal(groqCalls, 1);
+    assert.deepEqual(delays, [500, 1_000, 2_000]);
+});
+
 test("falls back to Groq when Gemini rejects its credentials", async () => {
     let geminiCalls = 0;
     let groqCalls = 0;
@@ -131,6 +153,32 @@ test("does not classify Groq model or schema rejection as missing configuration"
     })), (error) => error instanceof AIProviderError && error.statusCode === 400 && !(error instanceof AIConfigurationError));
 
     assert.equal(groqCalls, 1);
+});
+
+test("preserves Groq model_not_found provider code without classifying it as missing configuration", async () => {
+    const logs = [];
+    const originalConsoleError = console.error;
+    const notFound = Object.assign(new Error("model not found"), {
+        status: 404,
+        code: "model_not_found"
+    });
+    console.error = (message) => logs.push(message);
+
+    try {
+        await assert.rejects(routeWithGeminiFallback(routerOptions({
+            callGemini: async () => { throw providerError(429); },
+            callGroq: async () => { throw notFound; }
+        })), (error) => error instanceof AIProviderError &&
+            error.statusCode === 404 && !(error instanceof AIConfigurationError));
+    } finally {
+        console.error = originalConsoleError;
+    }
+
+    assert.equal(logs.length, 1);
+    const groqFailure = JSON.parse(logs[0]);
+    assert.equal(groqFailure.provider, "groq");
+    assert.equal(groqFailure.status, 404);
+    assert.equal(groqFailure.providerCode, "model_not_found");
 });
 
 test("uses configured Groq when Gemini credentials are absent", async () => {

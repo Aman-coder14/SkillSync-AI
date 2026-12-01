@@ -183,7 +183,7 @@ function providerErrorCode(error: unknown): string | number | undefined {
     if (typeof error === "object" && error !== null && "code" in error) {
         const code = error.code;
         if (typeof code === "number") return code;
-        if (typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code)) return code;
+        if (typeof code === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(code)) return code;
     }
     return providerStatus(error);
 }
@@ -395,7 +395,7 @@ export async function generateStructuredJson(
     const geminiApiKey = process.env.GEMINI_API_KEY;
     const groqApiKey = process.env.GROQ_API_KEY;
     const geminiModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-    const groqModel = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+    const groqModel = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
     let responseText: string | undefined;
     const operation = diagnosticOperation ?? "generateStructuredJson";
     const result = await routeWithGeminiFallback({
