@@ -157,6 +157,37 @@ function providerStatus(error: unknown): number | undefined {
     return undefined;
 }
 
+function sanitizeProviderErrorMessage(error: unknown, sensitiveValues: readonly string[] = []): string | undefined {
+    if (!(error instanceof Error) || !error.message) return undefined;
+
+    let message = error.message;
+    for (const value of sensitiveValues) {
+        if (value) message = message.split(value).join("[redacted]");
+    }
+
+    const sanitized = message
+        .replace(/\bAIza[0-9A-Za-z_-]+\b/g, "[redacted-key]")
+        .replace(/\b(?:gsk_|sk-)[0-9A-Za-z_-]+\b/g, "[redacted-key]")
+        .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+        .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[redacted-email]")
+        .replace(/\b(?:\+?\d[\d\s().-]{7,}\d)\b/g, "[redacted-phone]")
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 300);
+
+    return sanitized || "[provider error message redacted]";
+}
+
+function providerErrorCode(error: unknown): string | number | undefined {
+    if (typeof error === "object" && error !== null && "code" in error) {
+        const code = error.code;
+        if (typeof code === "number") return code;
+        if (typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code)) return code;
+    }
+    return providerStatus(error);
+}
+
 function logProviderEvent(
     level: "info" | "warn" | "error",
     operation: string,
@@ -164,10 +195,11 @@ function logProviderEvent(
     event: string,
     model: string,
     attempt?: number,
-    status?: number
+    status?: number,
+    providerDetails?: { providerCode?: string | number; providerMessage?: string }
 ): void {
     const logger = level === "info" ? console.info : level === "warn" ? console.warn : console.error;
-    logger(JSON.stringify({ operation, provider, event, model, attempt, status }));
+    logger(JSON.stringify({ operation, provider, event, model, attempt, status, ...providerDetails }));
 }
 
 export interface ProviderRouterOptions<T> {
@@ -176,6 +208,7 @@ export interface ProviderRouterOptions<T> {
     groqModel: string;
     hasGeminiKey: boolean;
     hasGroqKey: boolean;
+    sensitiveValues?: readonly string[];
     callGemini: () => Promise<T>;
     callGroq: () => Promise<T>;
     wait?: (durationMs: number) => Promise<void>;
@@ -214,12 +247,18 @@ export async function routeWithGeminiFallback<T>(options: ProviderRouterOptions<
         } catch (error) {
             const status = providerStatus(error);
             if (status === 401 || status === 403) {
-                logProviderEvent("error", options.operation, "gemini", "invalid_api_key", options.geminiModel, geminiAttempt, status);
-                throw new AIConfigurationError("Gemini rejected GEMINI_API_KEY. Verify the backend environment variable.");
+                logProviderEvent("error", options.operation, "gemini", "invalid_api_key", options.geminiModel, geminiAttempt, status, {
+                    providerCode: providerErrorCode(error),
+                    providerMessage: sanitizeProviderErrorMessage(error, options.sensitiveValues)
+                });
+                throw new AIProviderError("Gemini rejected the configured credentials", status);
             }
             if (status === 400 || status === 404) {
-                logProviderEvent("error", options.operation, "gemini", "invalid_model_or_request", options.geminiModel, geminiAttempt, status);
-                throw new AIConfigurationError("Gemini rejected the model or structured request. Check GEMINI_MODEL and the request schema.");
+                logProviderEvent("error", options.operation, "gemini", "invalid_model_or_request", options.geminiModel, geminiAttempt, status, {
+                    providerCode: providerErrorCode(error),
+                    providerMessage: sanitizeProviderErrorMessage(error, options.sensitiveValues)
+                });
+                throw new AIProviderError("Gemini rejected the model or structured request", status);
             }
             if (status === 429) {
                 fallbackReason = "rate_limit";
@@ -236,7 +275,10 @@ export async function routeWithGeminiFallback<T>(options: ProviderRouterOptions<
                 break;
             }
             if (status !== undefined && status < 500) {
-                logProviderEvent("error", options.operation, "gemini", "request_rejected", options.geminiModel, geminiAttempt, status);
+                logProviderEvent("error", options.operation, "gemini", "request_rejected", options.geminiModel, geminiAttempt, status, {
+                    providerCode: providerErrorCode(error),
+                    providerMessage: sanitizeProviderErrorMessage(error, options.sensitiveValues)
+                });
                 throw new AIProviderError("Gemini rejected the structured request", status);
             }
             fallbackReason = "provider_failure";
@@ -344,6 +386,7 @@ export async function generateStructuredJson(
         groqModel,
         hasGeminiKey: Boolean(geminiApiKey),
         hasGroqKey: Boolean(groqApiKey),
+        sensitiveValues: [systemInstruction, contents, geminiApiKey ?? "", groqApiKey ?? ""],
         callGemini: async () => {
             if (!geminiApiKey) throw new AIConfigurationError("GEMINI_API_KEY is not configured.");
             const ai = new GoogleGenAI({

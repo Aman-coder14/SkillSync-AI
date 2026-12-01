@@ -1,4 +1,4 @@
-import type { Pool, QueryResultRow } from "pg";
+import type { Pool, QueryResult, QueryResultRow } from "pg";
 import pool from "../config/database";
 import type { DashboardAnalytics, DashboardDateRange } from "../types/dashboard";
 
@@ -149,6 +149,40 @@ export function dashboardRangeStart(range: DashboardDateRange, now = new Date())
     return new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
 }
 
+type DashboardQueryId =
+    | "resume"
+    | "jobs"
+    | "matches"
+    | "interviews"
+    | "interview-trend"
+    | "interview-topics"
+    | "recent-interviews"
+    | "coding"
+    | "coding-trend"
+    | "coding-topics"
+    | "code-reviews"
+    | "recent-code-reviews"
+    | "activities";
+
+function postgresSqlState(error: unknown): string | null {
+    if (typeof error !== "object" || error === null || !("code" in error)) return null;
+    return typeof error.code === "string" && /^[0-9A-Z]{5}$/.test(error.code) ? error.code : null;
+}
+
+async function dashboardQuery<Row extends QueryResultRow>(
+    database: Pick<Pool, "query">,
+    queryId: DashboardQueryId,
+    sql: string,
+    parameters: readonly unknown[]
+): Promise<QueryResult<Row>> {
+    try {
+        return await database.query<Row>(sql, [...parameters]);
+    } catch (error) {
+        console.error(JSON.stringify({ queryId, sqlState: postgresSqlState(error) }));
+        throw error;
+    }
+}
+
 export async function getDashboardAnalytics(
     userId: string,
     range: DashboardDateRange,
@@ -172,7 +206,7 @@ export async function getDashboardAnalytics(
         recentReviewsResult,
         activitiesResult
     ] = await Promise.all([
-        database.query<ResumeStatsRow>(
+        dashboardQuery<ResumeStatsRow>(database, "resume",
             `/* dashboard:resume */
              WITH latest AS (
                  SELECT parsed_data, updated_at
@@ -226,7 +260,7 @@ export async function getDashboardAnalytics(
                  (SELECT updated_at FROM latest) AS profile_updated_at`,
             [userId]
         ),
-        database.query<JobStatsRow>(
+        dashboardQuery<JobStatsRow>(database, "jobs",
             `/* dashboard:jobs */
              SELECT COUNT(*) AS total,
                     COUNT(*) FILTER (WHERE jsonb_typeof(parsed_data) = 'object') AS analyzed,
@@ -239,7 +273,7 @@ export async function getDashboardAnalytics(
              WHERE user_id = $1`,
             [userId]
         ),
-        database.query<CurrentMatchRow>(
+        dashboardQuery<CurrentMatchRow>(database, "matches",
             `/* dashboard:matches */
              WITH matches AS (
                  SELECT id, title, company, match_updated_at AS updated_at, created_at,
@@ -256,7 +290,7 @@ export async function getDashboardAnalytics(
              LIMIT 8`,
             [userId]
         ),
-        database.query<InterviewStatsRow>(
+        dashboardQuery<InterviewStatsRow>(database, "interviews",
             `/* dashboard:interviews */
              SELECT COUNT(DISTINCT i.id) AS total,
                     COUNT(DISTINCT i.id) FILTER (WHERE i.status = 'completed') AS completed,
@@ -276,7 +310,7 @@ export async function getDashboardAnalytics(
              WHERE i.user_id = $1 AND ($2::TIMESTAMPTZ IS NULL OR i.started_at >= $2)`,
             userAndRange
         ),
-        database.query<InterviewTrendRow>(
+        dashboardQuery<InterviewTrendRow>(database, "interview-trend",
             `/* dashboard:interview-trend */
              SELECT i.id AS interview_id, i.started_at, AVG(a.score) AS score, COUNT(a.id) AS answered
              FROM interviews i
@@ -288,7 +322,7 @@ export async function getDashboardAnalytics(
              LIMIT 30`,
             userAndRange
         ),
-        database.query<InterviewTopicRow>(
+        dashboardQuery<InterviewTopicRow>(database, "interview-topics",
             `/* dashboard:interview-topics */
              SELECT COALESCE(NULLIF(q.topic, ''), 'Uncategorized') AS topic,
                     AVG(a.score) AS score, COUNT(a.id) AS answered
@@ -302,7 +336,7 @@ export async function getDashboardAnalytics(
              LIMIT 8`,
             userAndRange
         ),
-        database.query<RecentInterviewRow>(
+        dashboardQuery<RecentInterviewRow>(database, "recent-interviews",
             `/* dashboard:recent-interviews */
              SELECT i.id, i.status, i.started_at, AVG(a.score) AS score, COUNT(a.id) AS answered
              FROM interviews i
@@ -314,7 +348,7 @@ export async function getDashboardAnalytics(
              LIMIT 6`,
             userAndRange
         ),
-        database.query<CodingStatsRow>(
+        dashboardQuery<CodingStatsRow>(database, "coding",
             `/* dashboard:coding */
              SELECT COUNT(DISTINCT ci.id) AS sessions,
                     COUNT(DISTINCT ci.id) FILTER (WHERE ci.status = 'completed') AS completed_sessions,
@@ -345,7 +379,7 @@ export async function getDashboardAnalytics(
              WHERE ci.user_id = $1 AND ($2::TIMESTAMPTZ IS NULL OR ci.started_at >= $2)`,
             userAndRange
         ),
-        database.query<CodingTrendRow>(
+        dashboardQuery<CodingTrendRow>(database, "coding-trend",
             `/* dashboard:coding-trend */
              SELECT DATE_TRUNC('day', s.created_at)::DATE AS date,
                     COUNT(*) AS attempts,
@@ -359,7 +393,7 @@ export async function getDashboardAnalytics(
              LIMIT 30`,
             userAndRange
         ),
-        database.query<CodingTopicRow>(
+        dashboardQuery<CodingTopicRow>(database, "coding-topics",
             `/* dashboard:coding-topics */
              SELECT COALESCE(NULLIF(p.topic, ''), 'Uncategorized') AS topic,
                     COUNT(s.id) FILTER (WHERE s.execution_outcome IS NOT NULL) AS attempts,
@@ -374,7 +408,7 @@ export async function getDashboardAnalytics(
              LIMIT 8`,
             userAndRange
         ),
-        database.query<CodeReviewStatsRow>(
+        dashboardQuery<CodeReviewStatsRow>(database, "code-reviews",
             `/* dashboard:code-reviews */
              WITH owner_reviews AS (
                  SELECT review
@@ -408,7 +442,7 @@ export async function getDashboardAnalytics(
              FROM findings`,
             userAndRange
         ),
-        database.query<RecentCodeReviewRow>(
+        dashboardQuery<RecentCodeReviewRow>(database, "recent-code-reviews",
             `/* dashboard:recent-code-reviews */
              SELECT id, language, review_mode, created_at
              FROM code_reviews
@@ -417,7 +451,7 @@ export async function getDashboardAnalytics(
              LIMIT 5`,
             userAndRange
         ),
-        database.query<ActivityRow>(
+        dashboardQuery<ActivityRow>(database, "activities",
             `/* dashboard:activities */
              SELECT id, kind, title, occurred_at, href
              FROM (

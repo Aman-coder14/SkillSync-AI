@@ -73,7 +73,7 @@ test("retries transient Gemini failures before falling back", async () => {
     assert.deepEqual(delays, [500, 1_000, 2_000]);
 });
 
-test("returns a clear configuration error for an invalid Gemini key without retry or fallback", async () => {
+test("classifies rejected Gemini credentials as a provider error without retry or fallback", async () => {
     let geminiCalls = 0;
     let groqCalls = 0;
     await assert.rejects(routeWithGeminiFallback(routerOptions({
@@ -85,9 +85,22 @@ test("returns a clear configuration error for an invalid Gemini key without retr
             groqCalls += 1;
             return { result: "groq" };
         }
-    })), (error) => error instanceof AIConfigurationError && /GEMINI_API_KEY/.test(error.message));
+    })), (error) => error instanceof AIProviderError && error.statusCode === 401 && !(error instanceof AIConfigurationError));
 
     assert.equal(geminiCalls, 1);
+    assert.equal(groqCalls, 0);
+});
+
+test("classifies Gemini HTTP 400 request rejection separately from configuration errors", async () => {
+    let groqCalls = 0;
+    await assert.rejects(routeWithGeminiFallback(routerOptions({
+        callGemini: async () => { throw providerError(400); },
+        callGroq: async () => {
+            groqCalls += 1;
+            return { result: "groq" };
+        }
+    })), (error) => error instanceof AIProviderError && error.statusCode === 400 && !(error instanceof AIConfigurationError));
+
     assert.equal(groqCalls, 0);
 });
 
@@ -103,6 +116,35 @@ test("requires at least one configured provider", async () => {
         hasGeminiKey: false,
         hasGroqKey: false
     })), (error) => error instanceof AIConfigurationError && /GEMINI_API_KEY or GROQ_API_KEY/.test(error.message));
+});
+
+test("logs Gemini error code and a sanitized provider message without request content or credentials", async () => {
+    const logs = [];
+    const originalConsoleError = console.error;
+    const privatePrompt = "Candidate Alex Example worked at Example Corp.";
+    const privateKey = "AIzaAbcdefghijklmnopqrstuvwxyz0123456789";
+    console.error = (message) => logs.push(message);
+
+    try {
+        await assert.rejects(routeWithGeminiFallback(routerOptions({
+            sensitiveValues: [privatePrompt, privateKey],
+            callGemini: async () => {
+                throw Object.assign(
+                    new Error(`Invalid response schema for ${privatePrompt}; key ${privateKey}; alex@example.test; +1 (415) 555-0132`),
+                    { status: 400, code: "INVALID_ARGUMENT" }
+                );
+            }
+        })), (error) => error instanceof AIProviderError && error.statusCode === 400 && !(error instanceof AIConfigurationError));
+    } finally {
+        console.error = originalConsoleError;
+    }
+
+    assert.equal(logs.length, 1);
+    const event = JSON.parse(logs[0]);
+    assert.equal(event.status, 400);
+    assert.equal(event.providerCode, "INVALID_ARGUMENT");
+    assert.match(event.providerMessage, /^Invalid response schema/);
+    assert.doesNotMatch(JSON.stringify(event), /Candidate Alex Example|AIza|alex@example\.test|415|555-0132/);
 });
 
 test("converts Gemini response schemas to strict Groq JSON schemas", () => {

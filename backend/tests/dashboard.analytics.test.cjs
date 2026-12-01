@@ -125,4 +125,38 @@ test("dashboard endpoint requires authentication and validates date range", asyn
     const body = await valid.json();
     assert.equal(body.analytics.range, "7d");
     assert.equal(body.analytics.resume.total, 0);
+
+    const diagnostics = [];
+    const originalConsoleError = console.error;
+    const databaseError = Object.assign(new Error("private query details and parameters"), {
+        code: "42P01",
+        detail: "private database detail"
+    });
+    pool.query = () => { throw databaseError; };
+    console.error = (message) => diagnostics.push(message);
+    try {
+        const failed = await fetch(`${baseUrl}?range=7d`, {
+            headers: { authorization: `Bearer ${token}` }
+        });
+        assert.equal(failed.status, 500);
+        assert.deepEqual(await failed.json(), { error: "Dashboard analytics could not be loaded." });
+    } finally {
+        console.error = originalConsoleError;
+    }
+
+    assert.deepEqual(diagnostics.map((message) => JSON.parse(message)), [
+        { queryId: "resume", sqlState: "42P01" },
+        { queryId: "jobs", sqlState: "42P01" },
+        { queryId: "matches", sqlState: "42P01" },
+        { queryId: "interviews", sqlState: "42P01" },
+        { queryId: "interview-trend", sqlState: "42P01" },
+        { queryId: "interview-topics", sqlState: "42P01" },
+        { queryId: "recent-interviews", sqlState: "42P01" },
+        { queryId: "coding", sqlState: "42P01" },
+        { queryId: "coding-trend", sqlState: "42P01" },
+        { queryId: "coding-topics", sqlState: "42P01" },
+        { queryId: "code-reviews", sqlState: "42P01" },
+        { queryId: "recent-code-reviews", sqlState: "42P01" },
+        { queryId: "activities", sqlState: "42P01" }
+    ]);
 });

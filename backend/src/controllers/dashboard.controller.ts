@@ -19,7 +19,6 @@ export const getDashboard: RequestHandler = async (req, res) => {
         const analytics = await getDashboardAnalytics(req.userId, range as DashboardDateRange);
         return res.json({ analytics });
     } catch {
-        console.error("Dashboard analytics query failed.");
         return res.status(500).json({ error: "Dashboard analytics could not be loaded." });
     }
 };
