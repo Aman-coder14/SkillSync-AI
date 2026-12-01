@@ -99,6 +99,7 @@ test("dashboard endpoint requires authentication and validates date range", asyn
 
     const app = express();
     app.use("/api/dashboard", dashboardRoutes);
+    app.use("/api", dashboardRoutes);
     const server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));
     t.after(async () => {
@@ -126,6 +127,13 @@ test("dashboard endpoint requires authentication and validates date range", asyn
     assert.equal(body.analytics.range, "7d");
     assert.equal(body.analytics.resume.total, 0);
 
+    const aliasBaseUrl = `http://127.0.0.1:${server.address().port}/api/analytics`;
+    const alias = await fetch(`${aliasBaseUrl}?range=30d`, {
+        headers: { authorization: `Bearer ${token}` }
+    });
+    assert.equal(alias.status, 200);
+    assert.equal((await alias.json()).analytics.range, "30d");
+
     const diagnostics = [];
     const originalConsoleError = console.error;
     const databaseError = Object.assign(new Error("private query details and parameters"), {
@@ -135,7 +143,7 @@ test("dashboard endpoint requires authentication and validates date range", asyn
     pool.query = () => { throw databaseError; };
     console.error = (message) => diagnostics.push(message);
     try {
-        const failed = await fetch(`${baseUrl}?range=7d`, {
+        const failed = await fetch(`${aliasBaseUrl}?range=7d`, {
             headers: { authorization: `Bearer ${token}` }
         });
         assert.equal(failed.status, 500);

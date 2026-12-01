@@ -202,6 +202,34 @@ function logProviderEvent(
     logger(JSON.stringify({ operation, provider, event, model, attempt, status, ...providerDetails }));
 }
 
+function throwGroqProviderError(
+    error: unknown,
+    options: ProviderRouterOptions<unknown>,
+    attempt: number,
+    geminiUnavailable = false
+): never {
+    const status = providerStatus(error);
+    const providerDetails = {
+        providerCode: providerErrorCode(error),
+        providerMessage: sanitizeProviderErrorMessage(error, options.sensitiveValues)
+    };
+
+    if (status === 401 || status === 403) {
+        logProviderEvent("error", options.operation, "groq", "invalid_api_key", options.groqModel, attempt, status, providerDetails);
+        throw new AIConfigurationError("Groq rejected GROQ_API_KEY. Verify the backend environment variable.");
+    }
+    if (status === 400 || status === 404) {
+        logProviderEvent("error", options.operation, "groq", "invalid_model_or_request", options.groqModel, attempt, status, providerDetails);
+        throw new AIProviderError("Groq rejected the model or structured request", status);
+    }
+
+    logProviderEvent("error", options.operation, "groq", "unavailable", options.groqModel, attempt, status, providerDetails);
+    throw new AIProviderError(
+        geminiUnavailable ? "Gemini and Groq providers are unavailable" : "Groq provider is unavailable",
+        status
+    );
+}
+
 export interface ProviderRouterOptions<T> {
     operation: string;
     geminiModel: string;
@@ -226,13 +254,7 @@ export async function routeWithGeminiFallback<T>(options: ProviderRouterOptions<
             logProviderEvent("info", options.operation, "groq", "success", options.groqModel, 1);
             return result;
         } catch (error) {
-            const status = providerStatus(error);
-            if (status === 401 || status === 403) {
-                logProviderEvent("error", options.operation, "groq", "invalid_api_key", options.groqModel, 1, status);
-                throw new AIConfigurationError("Groq rejected GROQ_API_KEY. Verify the backend environment variable.");
-            }
-            logProviderEvent("error", options.operation, "groq", "unavailable", options.groqModel, 1, status);
-            throw new AIProviderError("Groq provider is unavailable", status);
+            throwGroqProviderError(error, options, 1);
         }
     }
 
@@ -251,14 +273,19 @@ export async function routeWithGeminiFallback<T>(options: ProviderRouterOptions<
                     providerCode: providerErrorCode(error),
                     providerMessage: sanitizeProviderErrorMessage(error, options.sensitiveValues)
                 });
-                throw new AIProviderError("Gemini rejected the configured credentials", status);
+                if (!options.hasGroqKey) {
+                    throw new AIConfigurationError("Gemini rejected the configured credentials");
+                }
+                fallbackReason = "invalid_credentials";
+                break;
             }
             if (status === 400 || status === 404) {
                 logProviderEvent("error", options.operation, "gemini", "invalid_model_or_request", options.geminiModel, geminiAttempt, status, {
                     providerCode: providerErrorCode(error),
                     providerMessage: sanitizeProviderErrorMessage(error, options.sensitiveValues)
                 });
-                throw new AIProviderError("Gemini rejected the model or structured request", status);
+                fallbackReason = "model_or_request_rejected";
+                break;
             }
             if (status === 429) {
                 fallbackReason = "rate_limit";
@@ -297,16 +324,7 @@ export async function routeWithGeminiFallback<T>(options: ProviderRouterOptions<
         logProviderEvent("info", options.operation, "groq", "success", options.groqModel, 1);
         return result;
     } catch (error) {
-        const status = providerStatus(error);
-        if (status === 401 || status === 403) {
-            logProviderEvent("error", options.operation, "groq", "invalid_api_key", options.groqModel, 1, status);
-            throw new AIConfigurationError("Groq rejected GROQ_API_KEY. Verify the backend environment variable.");
-        }
-        if (status === 400 || status === 404) {
-            throw new AIConfigurationError("Groq rejected the model or structured request. Check GROQ_MODEL and the request schema.");
-        }
-        logProviderEvent("error", options.operation, "groq", "unavailable", options.groqModel, 1, status);
-        throw new AIProviderError("Gemini and Groq providers are unavailable", status);
+        throwGroqProviderError(error, options, 1, true);
     }
 }
 

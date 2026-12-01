@@ -102,7 +102,7 @@ export const parseUploadedResume: RequestHandler = async (req, res) => {
         parsedData = await parseResume(resume.raw_text);
     } catch (error) {
         if (error instanceof AIConfigurationError) {
-            return res.status(500).json({ error: "AI resume parsing is not configured" });
+            return res.status(503).json({ error: "AI resume parsing is not configured" });
         }
         if (error instanceof AIResponseError) {
             return res.status(502).json({ error: "AI returned an invalid resume profile. Please try again." });

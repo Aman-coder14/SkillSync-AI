@@ -73,10 +73,10 @@ test("retries transient Gemini failures before falling back", async () => {
     assert.deepEqual(delays, [500, 1_000, 2_000]);
 });
 
-test("classifies rejected Gemini credentials as a provider error without retry or fallback", async () => {
+test("falls back to Groq when Gemini rejects its credentials", async () => {
     let geminiCalls = 0;
     let groqCalls = 0;
-    await assert.rejects(routeWithGeminiFallback(routerOptions({
+    const result = await routeWithGeminiFallback(routerOptions({
         callGemini: async () => {
             geminiCalls += 1;
             throw providerError(401);
@@ -85,23 +85,72 @@ test("classifies rejected Gemini credentials as a provider error without retry o
             groqCalls += 1;
             return { result: "groq" };
         }
-    })), (error) => error instanceof AIProviderError && error.statusCode === 401 && !(error instanceof AIConfigurationError));
+    }));
 
+    assert.deepEqual(result, { result: "groq" });
     assert.equal(geminiCalls, 1);
+    assert.equal(groqCalls, 1);
+});
+
+test("classifies rejected Gemini credentials as configuration when no Groq fallback exists", async () => {
+    let groqCalls = 0;
+    await assert.rejects(routeWithGeminiFallback(routerOptions({
+        hasGroqKey: false,
+        callGemini: async () => { throw providerError(403); },
+        callGroq: async () => {
+            groqCalls += 1;
+            return { result: "groq" };
+        }
+    })), AIConfigurationError);
+
     assert.equal(groqCalls, 0);
 });
 
-test("classifies Gemini HTTP 400 request rejection separately from configuration errors", async () => {
+test("falls back to Groq when Gemini rejects the configured model or structured request", async () => {
     let groqCalls = 0;
-    await assert.rejects(routeWithGeminiFallback(routerOptions({
+    const result = await routeWithGeminiFallback(routerOptions({
         callGemini: async () => { throw providerError(400); },
         callGroq: async () => {
             groqCalls += 1;
             return { result: "groq" };
         }
+    }));
+
+    assert.deepEqual(result, { result: "groq" });
+    assert.equal(groqCalls, 1);
+});
+
+test("does not classify Groq model or schema rejection as missing configuration", async () => {
+    let groqCalls = 0;
+    await assert.rejects(routeWithGeminiFallback(routerOptions({
+        callGemini: async () => { throw providerError(429); },
+        callGroq: async () => {
+            groqCalls += 1;
+            throw providerError(400);
+        }
     })), (error) => error instanceof AIProviderError && error.statusCode === 400 && !(error instanceof AIConfigurationError));
 
-    assert.equal(groqCalls, 0);
+    assert.equal(groqCalls, 1);
+});
+
+test("uses configured Groq when Gemini credentials are absent", async () => {
+    let geminiCalls = 0;
+    let groqCalls = 0;
+    const result = await routeWithGeminiFallback(routerOptions({
+        hasGeminiKey: false,
+        callGemini: async () => {
+            geminiCalls += 1;
+            return { result: "gemini" };
+        },
+        callGroq: async () => {
+            groqCalls += 1;
+            return { result: "groq" };
+        }
+    }));
+
+    assert.deepEqual(result, { result: "groq" });
+    assert.equal(geminiCalls, 0);
+    assert.equal(groqCalls, 1);
 });
 
 test("reports a graceful provider error when both providers fail", async () => {
@@ -133,13 +182,14 @@ test("logs Gemini error code and a sanitized provider message without request co
                     new Error(`Invalid response schema for ${privatePrompt}; key ${privateKey}; alex@example.test; +1 (415) 555-0132`),
                     { status: 400, code: "INVALID_ARGUMENT" }
                 );
-            }
+            },
+            callGroq: async () => { throw providerError(400); }
         })), (error) => error instanceof AIProviderError && error.statusCode === 400 && !(error instanceof AIConfigurationError));
     } finally {
         console.error = originalConsoleError;
     }
 
-    assert.equal(logs.length, 1);
+    assert.equal(logs.length, 2);
     const event = JSON.parse(logs[0]);
     assert.equal(event.status, 400);
     assert.equal(event.providerCode, "INVALID_ARGUMENT");

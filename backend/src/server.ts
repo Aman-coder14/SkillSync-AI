@@ -34,6 +34,7 @@ app.use("/api/interviews", interviewRoutes);
 app.use("/api/coding", codingInterviewRoutes);
 app.use("/api/code-reviews", codeReviewRoutes);
 app.use("/api/dashboard", dashboardRoutes);
+app.use("/api", dashboardRoutes);
 
 app.get("/api/health", (req, res) => {
     res.json({
