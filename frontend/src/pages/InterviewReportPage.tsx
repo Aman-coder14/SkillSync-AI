@@ -45,37 +45,35 @@ function formatCompletionDate(value: string | null): string {
 
 export function InterviewReportPage() {
     const { id } = useParams();
-    const [reportData, setReportData] = useState<InterviewReportResponse | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<{ kind: ReportErrorKind; message: string } | null>(null);
     const [retryCount, setRetryCount] = useState(0);
+    const requestKey = JSON.stringify([id ?? null, retryCount]);
+    const [requestResult, setRequestResult] = useState<{
+        requestKey: string;
+        reportData: InterviewReportResponse | null;
+        error: { kind: ReportErrorKind; message: string } | null;
+    } | null>(null);
+    const currentResult = requestResult?.requestKey === requestKey ? requestResult : null;
+    const loading = Boolean(id) && !currentResult;
+    const reportData = currentResult?.reportData ?? null;
+    const error = id
+        ? currentResult?.error ?? null
+        : { kind: "not-found" as const, message: "An interview ID is required to view a report." };
 
     useEffect(() => {
         let active = true;
-        if (!id) {
-            setError({ kind: "not-found", message: "An interview ID is required to view a report." });
-            setLoading(false);
-            return () => { active = false; };
-        }
-
-        setLoading(true);
-        setError(null);
+        if (!id) return () => { active = false; };
         getInterviewReport(id)
             .then((result) => {
-                if (active) setReportData(result);
+                if (active) setRequestResult({ requestKey, reportData: result, error: null });
             })
             .catch((requestError: unknown) => {
                 if (active) {
-                    setReportData(null);
-                    setError(classifyReportError(requestError));
+                    setRequestResult({ requestKey, reportData: null, error: classifyReportError(requestError) });
                 }
-            })
-            .finally(() => {
-                if (active) setLoading(false);
             });
 
         return () => { active = false; };
-    }, [id, retryCount]);
+    }, [id, requestKey]);
 
     return (
         <main className="dashboard-page report-page">
@@ -142,26 +140,28 @@ export function InterviewReportPage() {
 
                         <section className="report-section" aria-labelledby="report-topics-heading">
                             <h2 id="report-topics-heading">Topic performance</h2>
-                            <div className="report-topic-grid">
-                                {reportData.report.topicPerformance.map((topic, index) => (
-                                    <article className="report-topic" key={`${topic.topic}-${index}`}>
-                                        <div className="report-topic__heading">
-                                            <h3>{topic.topic}</h3>
-                                            <strong>{topic.score}<small>/100</small></strong>
-                                        </div>
-                                        <div className="report-topic__lists">
-                                            <section>
-                                                <h4>Strengths</h4>
-                                                <ReportList items={topic.strengths} emptyMessage="None identified" />
-                                            </section>
-                                            <section>
-                                                <h4>Weaknesses</h4>
-                                                <ReportList items={topic.weaknesses} emptyMessage="None identified" />
-                                            </section>
-                                        </div>
-                                    </article>
-                                ))}
-                            </div>
+                            {reportData.report.topicPerformance.length ? (
+                                <div className="report-topic-grid">
+                                    {reportData.report.topicPerformance.map((topic, index) => (
+                                        <article className="report-topic" key={`${topic.topic}-${index}`}>
+                                            <div className="report-topic__heading">
+                                                <h3>{topic.topic}</h3>
+                                                <strong>{topic.score}<small>/100</small></strong>
+                                            </div>
+                                            <div className="report-topic__lists">
+                                                <section>
+                                                    <h4>Strengths</h4>
+                                                    <ReportList items={topic.strengths} emptyMessage="None identified" />
+                                                </section>
+                                                <section>
+                                                    <h4>Weaknesses</h4>
+                                                    <ReportList items={topic.weaknesses} emptyMessage="None identified" />
+                                                </section>
+                                            </div>
+                                        </article>
+                                    ))}
+                                </div>
+                            ) : <p className="report-empty">No topic performance was included in this report.</p>}
                         </section>
 
                         <div className="report-detail-grid">

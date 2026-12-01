@@ -1,14 +1,10 @@
 import { ApiError, GoogleGenAI, Type, type Schema } from "@google/genai";
+import Groq from "groq-sdk";
 import type { CandidateProfile } from "../types/resume";
 import type { JobProfile } from "../types/job";
+import { AIConfigurationError, AIProviderError, AIResponseError } from "./ai.errors";
 
-export class AIConfigurationError extends Error {}
-export class AIProviderError extends Error {
-    constructor(message: string, readonly statusCode?: number) {
-        super(message);
-    }
-}
-export class AIResponseError extends Error {}
+export { AIConfigurationError, AIProviderError, AIResponseError } from "./ai.errors";
 
 const stringSchema: Schema = { type: Type.STRING };
 const nullableStringSchema: Schema = { type: Type.STRING, nullable: true };
@@ -150,16 +146,147 @@ export function isCandidateProfile(value: unknown): value is CandidateProfile {
         value.resumeClaims.every((item) => hasStringFields(item, ["claim", "category", "evidence"]));
 }
 
-function getConfiguration() {
-    const apiKey = process.env.GEMINI_API_KEY;
-    const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-    if (!apiKey) {
-        throw new AIConfigurationError("AI parsing is not configured");
+const geminiRetryDelaysMs = [500, 1_000, 2_000] as const;
+const transientGeminiStatuses = [502, 503, 504] as const;
+
+function providerStatus(error: unknown): number | undefined {
+    if (error instanceof ApiError) return error.status;
+    if (typeof error === "object" && error !== null && "status" in error && typeof error.status === "number") {
+        return error.status;
     }
-    return { apiKey, model };
+    return undefined;
 }
 
-const geminiRetryDelaysMs = [500, 1_000, 2_000] as const;
+function logProviderEvent(
+    level: "info" | "warn" | "error",
+    operation: string,
+    provider: "gemini" | "groq",
+    event: string,
+    model: string,
+    attempt?: number,
+    status?: number
+): void {
+    const logger = level === "info" ? console.info : level === "warn" ? console.warn : console.error;
+    logger(JSON.stringify({ operation, provider, event, model, attempt, status }));
+}
+
+export interface ProviderRouterOptions<T> {
+    operation: string;
+    geminiModel: string;
+    groqModel: string;
+    hasGeminiKey: boolean;
+    hasGroqKey: boolean;
+    callGemini: () => Promise<T>;
+    callGroq: () => Promise<T>;
+    wait?: (durationMs: number) => Promise<void>;
+}
+
+export async function routeWithGeminiFallback<T>(options: ProviderRouterOptions<T>): Promise<T> {
+    if (!options.hasGeminiKey && !options.hasGroqKey) {
+        throw new AIConfigurationError("AI providers are not configured. Set GEMINI_API_KEY or GROQ_API_KEY.");
+    }
+
+    if (!options.hasGeminiKey) {
+        logProviderEvent("warn", options.operation, "gemini", "not_configured_using_fallback", options.geminiModel);
+        try {
+            const result = await options.callGroq();
+            logProviderEvent("info", options.operation, "groq", "success", options.groqModel, 1);
+            return result;
+        } catch (error) {
+            const status = providerStatus(error);
+            if (status === 401 || status === 403) {
+                logProviderEvent("error", options.operation, "groq", "invalid_api_key", options.groqModel, 1, status);
+                throw new AIConfigurationError("Groq rejected GROQ_API_KEY. Verify the backend environment variable.");
+            }
+            logProviderEvent("error", options.operation, "groq", "unavailable", options.groqModel, 1, status);
+            throw new AIProviderError("Groq provider is unavailable", status);
+        }
+    }
+
+    let geminiAttempt = 0;
+    let fallbackReason = "provider_failure";
+    while (true) {
+        try {
+            geminiAttempt += 1;
+            const result = await options.callGemini();
+            logProviderEvent("info", options.operation, "gemini", "success", options.geminiModel, geminiAttempt);
+            return result;
+        } catch (error) {
+            const status = providerStatus(error);
+            if (status === 401 || status === 403) {
+                logProviderEvent("error", options.operation, "gemini", "invalid_api_key", options.geminiModel, geminiAttempt, status);
+                throw new AIConfigurationError("Gemini rejected GEMINI_API_KEY. Verify the backend environment variable.");
+            }
+            if (status === 400 || status === 404) {
+                logProviderEvent("error", options.operation, "gemini", "invalid_model_or_request", options.geminiModel, geminiAttempt, status);
+                throw new AIConfigurationError("Gemini rejected the model or structured request. Check GEMINI_MODEL and the request schema.");
+            }
+            if (status === 429) {
+                fallbackReason = "rate_limit";
+                break;
+            }
+            if (status !== undefined && transientGeminiStatuses.includes(status as typeof transientGeminiStatuses[number])) {
+                const retryIndex = geminiAttempt - 1;
+                if (retryIndex < geminiRetryDelaysMs.length) {
+                    logProviderEvent("warn", options.operation, "gemini", "retry", options.geminiModel, geminiAttempt, status);
+                    await (options.wait ?? ((durationMs) => new Promise((resolve) => setTimeout(resolve, durationMs))))(geminiRetryDelaysMs[retryIndex]);
+                    continue;
+                }
+                fallbackReason = "transient_failure";
+                break;
+            }
+            if (status !== undefined && status < 500) {
+                logProviderEvent("error", options.operation, "gemini", "request_rejected", options.geminiModel, geminiAttempt, status);
+                throw new AIProviderError("Gemini rejected the structured request", status);
+            }
+            fallbackReason = "provider_failure";
+            break;
+        }
+    }
+
+    if (!options.hasGroqKey) {
+        logProviderEvent("error", options.operation, "gemini", "fallback_not_configured", options.geminiModel, geminiAttempt);
+        throw new AIProviderError("Gemini is unavailable and GROQ_API_KEY is not configured", 503);
+    }
+
+    logProviderEvent("warn", options.operation, "gemini", `falling_back_${fallbackReason}`, options.geminiModel, geminiAttempt);
+    try {
+        const result = await options.callGroq();
+        logProviderEvent("info", options.operation, "groq", "success", options.groqModel, 1);
+        return result;
+    } catch (error) {
+        const status = providerStatus(error);
+        if (status === 401 || status === 403) {
+            logProviderEvent("error", options.operation, "groq", "invalid_api_key", options.groqModel, 1, status);
+            throw new AIConfigurationError("Groq rejected GROQ_API_KEY. Verify the backend environment variable.");
+        }
+        if (status === 400 || status === 404) {
+            throw new AIConfigurationError("Groq rejected the model or structured request. Check GROQ_MODEL and the request schema.");
+        }
+        logProviderEvent("error", options.operation, "groq", "unavailable", options.groqModel, 1, status);
+        throw new AIProviderError("Gemini and Groq providers are unavailable", status);
+    }
+}
+
+export function toGroqJsonSchema(schema: Schema): Record<string, unknown> {
+    const output: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(schema)) {
+        if (value === undefined || key === "nullable" || key === "propertyOrdering") continue;
+        if (key === "type" && typeof value === "string") {
+            output.type = schema.nullable ? [value.toLowerCase(), "null"] : value.toLowerCase();
+        } else if (key === "properties" && typeof value === "object" && value !== null) {
+            output.properties = Object.fromEntries(
+                Object.entries(value as Record<string, Schema>).map(([name, child]) => [name, toGroqJsonSchema(child)])
+            );
+            output.additionalProperties = false;
+        } else if (key === "items" && typeof value === "object" && value !== null) {
+            output.items = toGroqJsonSchema(value as Schema);
+        } else {
+            output[key] = value;
+        }
+    }
+    return output;
+}
 
 export async function retryGeminiRequest<T>(
     request: () => Promise<T>,
@@ -170,7 +297,7 @@ export async function retryGeminiRequest<T>(
         try {
             return await request();
         } catch (error) {
-            if (!(error instanceof ApiError) || ![502, 503].includes(error.status) || retryCount >= geminiRetryDelaysMs.length) {
+            if (!(error instanceof ApiError) || !transientGeminiStatuses.includes(error.status as typeof transientGeminiStatuses[number]) || retryCount >= geminiRetryDelaysMs.length) {
                 throw error;
             }
             await wait(geminiRetryDelaysMs[retryCount]);
@@ -179,142 +306,98 @@ export async function retryGeminiRequest<T>(
     }
 }
 
-function collectDiagnosticRedactions(value: unknown, values: string[]): void {
-    if (typeof value === "string") {
-        if (value) values.push(value);
-    } else if (Array.isArray(value)) {
-        value.forEach((item) => collectDiagnosticRedactions(item, values));
-    } else if (isRecord(value)) {
-        Object.values(value).forEach((item) => collectDiagnosticRedactions(item, values));
-    }
-}
+/**
+ * Parse a provider response while tolerating the Markdown code fence that
+ * models sometimes add despite a JSON response instruction. The parsed value
+ * is still validated by each operation's strict type guard afterwards.
+ */
+export function parseStructuredJsonResponse(responseText: string): unknown {
+    const trimmed = responseText.trim();
+    if (!trimmed) throw new AIResponseError("AI returned an empty response");
 
-function logQuestionGenerationFailure(
-    model: string,
-    apiKey: string,
-    systemInstruction: string,
-    contents: string,
-    attempts: number,
-    error: unknown
-): void {
-    const httpStatus = error instanceof ApiError ? error.status : undefined;
-    let geminiErrorCode: string | number | undefined;
-    let geminiErrorStatus: string | undefined;
-    let geminiErrorMessage = error instanceof Error ? error.message : String(error);
+    const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    const jsonText = (fenced?.[1] ?? trimmed).trim();
+    if (!jsonText) throw new AIResponseError("AI returned an empty response");
 
-    if (error instanceof ApiError) {
-        try {
-            const payload: unknown = JSON.parse(error.message);
-            const details = isRecord(payload) && isRecord(payload.error) ? payload.error : payload;
-            if (isRecord(details)) {
-                if (typeof details.code === "string" || typeof details.code === "number") geminiErrorCode = details.code;
-                if (typeof details.status === "string") geminiErrorStatus = details.status;
-                if (typeof details.message === "string") geminiErrorMessage = details.message;
-            }
-        } catch {
-            // Keep the SDK message when it is not a JSON provider error.
-        }
-    }
-
-    const redactions = [apiKey, systemInstruction, contents];
     try {
-        collectDiagnosticRedactions(JSON.parse(contents) as unknown, redactions);
+        return JSON.parse(jsonText) as unknown;
     } catch {
-        // The serialized request is normally JSON; redact its complete contents above otherwise.
+        throw new AIResponseError("AI returned invalid JSON");
     }
-    for (const value of [...new Set(redactions)].filter(Boolean).sort((left, right) => right.length - left.length)) {
-        geminiErrorMessage = geminiErrorMessage.split(value).join("[REDACTED]");
-    }
-
-    console.error(JSON.stringify({
-        operation: "generateInterviewQuestion",
-        model,
-        httpStatus,
-        geminiErrorCode,
-        geminiErrorStatus,
-        geminiErrorMessage,
-        attempts
-    }));
 }
 
 export async function generateStructuredJson(
     systemInstruction: string,
     contents: string,
     responseSchema: Schema,
-    diagnosticOperation?: "generateInterviewQuestion"
+    diagnosticOperation?: string
 ): Promise<unknown> {
-    const { apiKey, model } = getConfiguration();
+    const geminiApiKey = process.env.GEMINI_API_KEY;
+    const groqApiKey = process.env.GROQ_API_KEY;
+    const geminiModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+    const groqModel = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
     let responseText: string | undefined;
-    let attempts = 0;
-    try {
-        const ai = new GoogleGenAI({ apiKey });
-        const abortSignal = AbortSignal.timeout(60_000);
-        const response = await retryGeminiRequest(() => {
-            attempts += 1;
-            return ai.models.generateContent({
-            model,
-            contents,
-            config: {
-                systemInstruction,
-                responseMimeType: "application/json",
-                responseSchema,
-                temperature: 0.2,
-                abortSignal
-            }
+    const operation = diagnosticOperation ?? "generateStructuredJson";
+    const result = await routeWithGeminiFallback({
+        operation,
+        geminiModel,
+        groqModel,
+        hasGeminiKey: Boolean(geminiApiKey),
+        hasGroqKey: Boolean(groqApiKey),
+        callGemini: async () => {
+            if (!geminiApiKey) throw new AIConfigurationError("GEMINI_API_KEY is not configured.");
+            const ai = new GoogleGenAI({
+                apiKey: geminiApiKey,
+                httpOptions: { retryOptions: { attempts: 1 } }
             });
-        });
-        responseText = response.text;
-    } catch (error) {
-        if (diagnosticOperation === "generateInterviewQuestion") {
-            logQuestionGenerationFailure(model, apiKey, systemInstruction, contents, attempts, error);
+            const response = await ai.models.generateContent({
+                model: geminiModel,
+                contents,
+                config: {
+                    systemInstruction,
+                    responseMimeType: "application/json",
+                    responseSchema,
+                    temperature: 0.2,
+                    abortSignal: AbortSignal.timeout(60_000)
+                }
+            });
+            return response.text ?? "";
+        },
+        callGroq: async () => {
+            if (!groqApiKey) throw new AIConfigurationError("GROQ_API_KEY is not configured.");
+            const groq = new Groq({ apiKey: groqApiKey, timeout: 60_000, maxRetries: 0 });
+            const response = await groq.chat.completions.create({
+                model: groqModel,
+                messages: [
+                    { role: "system", content: systemInstruction },
+                    { role: "user", content: contents }
+                ],
+                response_format: {
+                    type: "json_schema",
+                    json_schema: {
+                        name: operation.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) || "structured_response",
+                        strict: true,
+                        schema: toGroqJsonSchema(responseSchema)
+                    }
+                },
+                temperature: 0.2
+            }, { signal: AbortSignal.timeout(60_000) });
+            return response.choices[0]?.message.content ?? "";
         }
-        if (error instanceof ApiError) throw new AIProviderError("Gemini API request failed", error.status);
-        throw new AIProviderError("Gemini API request failed");
-    }
-    if (!responseText) throw new AIResponseError("Gemini returned an empty response");
-    try {
-        return JSON.parse(responseText) as unknown;
-    } catch {
-        throw new AIResponseError("Gemini returned invalid JSON");
-    }
+    });
+    responseText = result;
+    return parseStructuredJsonResponse(responseText);
 }
 
 export async function parseResume(resumeText: string): Promise<CandidateProfile> {
-    const { apiKey, model } = getConfiguration();
-    let responseText: string | undefined;
-    try {
-        const ai = new GoogleGenAI({ apiKey });
-        const response = await ai.models.generateContent({
-            model,
-            contents: `Resume text follows. Extract only information found here:\n\n${resumeText}`,
-            config: {
-                systemInstruction: extractionInstructions,
-                responseMimeType: "application/json",
-                responseSchema: candidateProfileSchema,
-                temperature: 0,
-                abortSignal: AbortSignal.timeout(60_000)
-            }
-        });
-        responseText = response.text;
-    } catch (error) {
-        if (error instanceof ApiError) {
-            throw new AIProviderError("Gemini API request failed", error.status);
-        }
-        throw new AIProviderError("Gemini API request failed");
-    }
-
-    if (!responseText) {
-        throw new AIResponseError("Gemini returned an empty response");
-    }
-
-    let profile: unknown;
-    try {
-        profile = JSON.parse(responseText);
-    } catch {
-        throw new AIResponseError("Gemini returned invalid profile JSON");
-    }
+    const profile = await generateStructuredJson(
+        extractionInstructions,
+        `Resume text follows. Extract only information found here:\n\n${resumeText}`,
+        candidateProfileSchema,
+        "parseResume"
+    );
     if (!isCandidateProfile(profile)) {
-        throw new AIResponseError("Gemini returned an invalid profile structure");
+        throw new AIResponseError("AI returned an invalid profile structure");
     }
     return profile;
 }
@@ -334,37 +417,12 @@ function isJobProfile(value: unknown): value is JobProfile {
 }
 
 export async function analyzeJobDescription(jobDescription: string, title: string, company: string | null): Promise<JobProfile> {
-    const { apiKey, model } = getConfiguration();
-    let responseText: string | undefined;
-    try {
-        const ai = new GoogleGenAI({ apiKey });
-        const response = await ai.models.generateContent({
-            model,
-            contents: `Job title supplied by the user: ${title}\nCompany supplied by the user: ${company ?? "not supplied"}\n\nJob description follows. Extract requirements only from this description:\n\n${jobDescription}`,
-            config: {
-                systemInstruction: jobExtractionInstructions,
-                responseMimeType: "application/json",
-                responseSchema: jobProfileSchema,
-                temperature: 0,
-                abortSignal: AbortSignal.timeout(60_000)
-            }
-        });
-        responseText = response.text;
-    } catch (error) {
-        if (error instanceof ApiError) {
-            throw new AIProviderError("Gemini API request failed", error.status);
-        }
-        throw new AIProviderError("Gemini API request failed");
-    }
-
-    if (!responseText) throw new AIResponseError("Gemini returned an empty response");
-
-    let profile: unknown;
-    try {
-        profile = JSON.parse(responseText);
-    } catch {
-        throw new AIResponseError("Gemini returned invalid job profile JSON");
-    }
+    const profile = await generateStructuredJson(
+        jobExtractionInstructions,
+        `Job title supplied by the user: ${title}\nCompany supplied by the user: ${company ?? "not supplied"}\n\nJob description follows. Extract requirements only from this description:\n\n${jobDescription}`,
+        jobProfileSchema,
+        "analyzeJobDescription"
+    );
     if (!isJobProfile(profile)) throw new AIResponseError("Gemini returned an invalid job profile structure");
 
     return { ...profile, title, company };

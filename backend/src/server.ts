@@ -6,6 +6,9 @@ import authRoutes from "./routes/auth.routes";
 import resumeRoutes from "./routes/resume.routes";
 import jobRoutes from "./routes/job.routes";
 import interviewRoutes from "./routes/interview.routes";
+import codingInterviewRoutes from "./routes/coding-interview.routes";
+import codeReviewRoutes from "./routes/code-review.routes";
+import dashboardRoutes from "./routes/dashboard.routes";
 
 dotenv.config();
 
@@ -32,11 +35,15 @@ app.use(cors({
     }
 }));
 
+app.use("/api/code-reviews", express.json({ limit: "320kb" }));
 app.use(express.json());
 app.use("/api/auth", authRoutes);
 app.use("/api/resumes", resumeRoutes);
 app.use("/api/jobs", jobRoutes);
 app.use("/api/interviews", interviewRoutes);
+app.use("/api/coding", codingInterviewRoutes);
+app.use("/api/code-reviews", codeReviewRoutes);
+app.use("/api/dashboard", dashboardRoutes);
 
 app.get("/api/health", (req, res) => {
     res.json({

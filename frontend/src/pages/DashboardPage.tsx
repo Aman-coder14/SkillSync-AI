@@ -7,6 +7,7 @@ import { useTextToSpeech } from "../hooks/useTextToSpeech";
 import { analyzeJob, listJobs, matchJob, type JobMatch, type SavedJob } from "../services/jobs";
 import { createInterview, getNextQuestion, submitInterviewAnswer, type AnswerEvaluation, type InterviewRecord, type InterviewQuestion, type InterviewState } from "../services/interviews";
 import { listResumes, parseUploadedResume, uploadResume, type CandidateProfile, type ResumeOption, type UploadedResume } from "../services/resumes";
+import { DashboardAnalytics } from "../components/DashboardAnalytics";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
@@ -257,6 +258,7 @@ export function DashboardPage() {
                 <p className="eyebrow">Dashboard</p>
                 <h1>Welcome, {user?.name}</h1>
                 <p className="dashboard-email">Signed in as {user?.email}</p>
+                <DashboardAnalytics />
                 <section className="resume-section" aria-labelledby="resume-heading">
                     <div className="resume-section__heading">
                         <div>
@@ -464,6 +466,20 @@ export function DashboardPage() {
                         <div>
                             <p className="eyebrow">Adaptive practice</p>
                             <h2 id="interview-heading">Interview</h2>
+                        </div>
+                        <div className="interview-entry-links">
+                            <Link className="video-interview-entry" to="/video-interview">
+                                <span>Video interview</span>
+                                <span aria-hidden="true">→</span>
+                            </Link>
+                            <Link className="video-interview-entry" to="/coding-interview">
+                                <span>Coding interview</span>
+                                <span aria-hidden="true">→</span>
+                            </Link>
+                            <Link className="video-interview-entry" to="/code-review">
+                                <span>AI code review</span>
+                                <span aria-hidden="true">→</span>
+                            </Link>
                         </div>
                     </div>
                     <div className="interview-controls">

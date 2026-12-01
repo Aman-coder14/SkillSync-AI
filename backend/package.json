@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "tsc",
-    "test": "npm run build && node --test tests/matching.service.test.cjs tests/interview.service.test.cjs",
+    "test": "npm run build && node --test tests/matching.service.test.cjs tests/interview.service.test.cjs tests/coding-interview.policy.test.cjs tests/coding-schema.seed.test.cjs tests/coding-interview.api.test.cjs tests/coding-evaluation.service.test.cjs tests/coding-execution.provider.test.cjs tests/coding-execution.service.test.cjs tests/ai.service.test.cjs tests/ai.provider-router.test.cjs tests/interview.ai.service.test.cjs tests/interview.report.ai.test.cjs tests/code-review.service.test.cjs tests/code-review.api.test.cjs tests/dashboard.analytics.test.cjs tests/judge0-configuration.test.cjs",
     "test:integration": "npm run build && node --test tests/step13-integration.test.cjs",
     "test:interview:integration": "npm run build && node --test tests/step14-integration.test.cjs",
     "start": "node dist/server.js"
@@ -21,6 +21,7 @@
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "groq-sdk": "^1.6.0",
     "jsonwebtoken": "^9.0.3",
     "mammoth": "^1.13.0",
     "multer": "^2.4.0",

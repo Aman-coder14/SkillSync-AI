@@ -22,3 +22,10 @@ test("rejects a source outside the Gemini question schema values", () => {
     assert.equal(interviewQuestionSources.includes("job_requirements"), false);
     assert.equal(isInterviewQuestion(question("job_requirements")), false);
 });
+
+test("accepts a complete valid generated question and rejects missing fields", () => {
+    assert.equal(isInterviewQuestion(question("project")), true);
+    const incomplete = question("project");
+    delete incomplete.objective;
+    assert.equal(isInterviewQuestion(incomplete), false);
+});

@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { ApiError } = require("@google/genai");
-const { retryGeminiRequest } = require("../dist/services/ai.service.js");
+const { AIResponseError, parseStructuredJsonResponse, retryGeminiRequest } = require("../dist/services/ai.service.js");
 
 function providerError(status) {
     const error = Object.assign(Object.create(ApiError.prototype), new Error(`HTTP ${status}`));
@@ -9,8 +9,8 @@ function providerError(status) {
     return error;
 }
 
-test("retries Gemini 502 and 503 errors", async (context) => {
-    for (const status of [502, 503]) {
+test("retries Gemini 502, 503, and 504 errors", async (context) => {
+    for (const status of [502, 503, 504]) {
         await context.test(`retries status ${status}`, async () => {
             let attempts = 0;
             const delays = [];
@@ -53,4 +53,19 @@ test("does not retry 4xx provider errors", async () => {
 
     assert.equal(attempts, 1);
     assert.deepEqual(delays, []);
+});
+
+test("parses plain and Markdown-wrapped JSON responses", () => {
+    assert.deepEqual(parseStructuredJsonResponse('{"questionText":"Tell me about your project."}'), {
+        questionText: "Tell me about your project."
+    });
+    assert.deepEqual(parseStructuredJsonResponse("```json\n{\"questionText\":\"Tell me about your project.\"}\n```"), {
+        questionText: "Tell me about your project."
+    });
+});
+
+test("rejects empty and malformed structured responses", () => {
+    assert.throws(() => parseStructuredJsonResponse("   "), AIResponseError);
+    assert.throws(() => parseStructuredJsonResponse("```json\n{not valid}\n```"), AIResponseError);
+    assert.throws(() => parseStructuredJsonResponse("Here is your JSON: {\"questionText\":\"...\"}"), AIResponseError);
 });

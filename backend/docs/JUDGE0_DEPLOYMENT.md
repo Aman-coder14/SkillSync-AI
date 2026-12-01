@@ -1,0 +1,9 @@
+# Judge0 execution deployment blocker
+
+The coding execution adapter targets the Judge0 CE HTTP API at `JUDGE0_BASE_URL` (default: `https://ce.judge0.com`). Optional RapidAPI credentials are read only from backend environment variables: `JUDGE0_API_KEY` and `JUDGE0_RAPIDAPI_HOST`. Apply coding migrations 005–007 before enabling the execution routes. The repository has no automatic migration runner, so operations must apply them using the established manual database process.
+
+Before enabling code execution in production, review and approve the selected Judge0 deployment's privacy, source-code/test-input retention, data location, subprocess/resource isolation, network-denial, output limits, and incident-response terms. Candidate source and problem test input (including hidden test input for Submit) are sent to the configured provider. No provider isolation, privacy, or retention guarantee is asserted by this integration; the deployment remains blocked pending that review.
+
+The adapter pins the documented Judge0 language IDs: C++ (GCC 14.1.0, ID 105), Java (JDK 17.0.6, ID 91), and Python (CPython 3.13.2, ID 109), based on the [Judge0 language list](https://ce.judge0.com/languages) and [API documentation](https://ce.judge0.com/docs). Verify these IDs and runtime versions against the actual deployed instance before release. The adapter requests network access disabled and applies execution limits, but the deployed service's configuration and isolation must be independently verified.
+
+Provider tokens are stored only in `coding_execution_jobs.provider_submission_references`; API responses omit them. A submission POST is not automatically retried after an ambiguous provider timeout because Judge0 does not document an idempotency key for batch creation. The persisted application idempotency key prevents client retries from creating a second provider batch. For provider status reads, bounded retries are safe and enabled.
