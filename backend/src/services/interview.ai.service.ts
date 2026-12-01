@@ -6,6 +6,7 @@ import { AIResponseError, generateStructuredJson } from "./ai.service";
 
 const text: Schema = { type: Type.STRING };
 const textList: Schema = { type: Type.ARRAY, items: text };
+const interviewTopicPriorities = ["high", "medium", "low"] as const;
 export const interviewQuestionSources = [
     "resume_claim",
     "project",
@@ -24,7 +25,12 @@ const planSchema: Schema = {
     properties: {
         summary: text,
         objectives: objectList({ id: text, description: text, relatedRequirements: textList }, ["id", "description", "relatedRequirements"]),
-        topics: objectList({ id: text, name: text, objectiveIds: textList, priority: text }, ["id", "name", "objectiveIds", "priority"])
+        topics: objectList({
+            id: text,
+            name: text,
+            objectiveIds: textList,
+            priority: { type: Type.STRING, enum: [...interviewTopicPriorities] }
+        }, ["id", "name", "objectiveIds", "priority"])
     },
     required: ["summary", "objectives", "topics"]
 };
@@ -72,13 +78,17 @@ function validScore(value: unknown): value is number {
     return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
 }
 
+function isInterviewTopicPriority(value: unknown): value is InterviewPlan["topics"][number]["priority"] {
+    return typeof value === "string" && interviewTopicPriorities.some((priority) => priority === value);
+}
+
 function isInterviewPlan(value: unknown): value is InterviewPlan {
     return isRecord(value) && typeof value.summary === "string" &&
         Array.isArray(value.objectives) && value.objectives.length > 0 && value.objectives.every((item) =>
             isRecord(item) && typeof item.id === "string" && typeof item.description === "string" && isStringList(item.relatedRequirements)
         ) && Array.isArray(value.topics) && value.topics.length > 0 && value.topics.every((item) =>
             isRecord(item) && typeof item.id === "string" && typeof item.name === "string" &&
-            isStringList(item.objectiveIds) && ["high", "medium", "low"].includes(String(item.priority))
+            isStringList(item.objectiveIds) && isInterviewTopicPriority(item.priority)
         );
 }
 
