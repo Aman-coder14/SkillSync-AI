@@ -1,8 +1,9 @@
 import axios from "axios";
 import { getStoredToken } from "./token";
+import { resolveApiBaseUrl } from "./api-base-url";
 
 const api = axios.create({
-    baseURL: import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api"
+    baseURL: resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL, import.meta.env.PROD)
 });
 
 api.interceptors.request.use((config) => {

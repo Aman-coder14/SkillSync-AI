@@ -12,10 +12,21 @@ interface AuthRequestBody {
     password?: unknown;
 }
 
-function sendError(res: Response, error: unknown) {
+function getPostgresSqlState(error: unknown): string | null {
+    if (typeof error !== "object" || error === null || !("code" in error)) return null;
+    return typeof error.code === "string" && /^[0-9A-Z]{5}$/.test(error.code) ? error.code : null;
+}
+
+function logAuthFailure(operation: "register" | "login" | "me", error: unknown): void {
+    console.error(JSON.stringify({ operation, sqlState: getPostgresSqlState(error) }));
+}
+
+function sendError(res: Response, error: unknown, operation: "register" | "login" | "me") {
     if (error instanceof AuthServiceError) {
+        if (error.statusCode >= 500) logAuthFailure(operation, error);
         return res.status(error.statusCode).json({ error: error.message });
     }
+    logAuthFailure(operation, error);
     return res.status(500).json({ error: "Internal server error" });
 }
 
@@ -54,7 +65,7 @@ export async function register(req: Request, res: Response) {
         const user = await registerUser(normalizedName, normalizedEmail, password);
         return res.status(201).json({ user });
     } catch (error) {
-        return sendError(res, error);
+        return sendError(res, error, "register");
     }
 }
 
@@ -76,7 +87,7 @@ export async function login(req: Request, res: Response) {
         const result = await loginUser(email.trim().toLowerCase(), password);
         return res.json(result);
     } catch (error) {
-        return sendError(res, error);
+        return sendError(res, error, "login");
     }
 }
 
@@ -92,6 +103,6 @@ export async function me(req: Request, res: Response) {
         }
         return res.json({ user });
     } catch (error) {
-        return sendError(res, error);
+        return sendError(res, error, "me");
     }
 }

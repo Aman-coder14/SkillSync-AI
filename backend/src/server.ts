@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import { getAllowedFrontendOrigins } from "./config/cors";
 import pool from "./config/database";
 import authRoutes from "./routes/auth.routes";
 import resumeRoutes from "./routes/resume.routes";
@@ -13,21 +14,10 @@ import dashboardRoutes from "./routes/dashboard.routes";
 dotenv.config();
 
 const app = express();
-const configuredFrontendOrigin = process.env.FRONTEND_URL || "http://localhost:5173";
-const allowedFrontendOrigins = new Set([configuredFrontendOrigin]);
-
-try {
-    const frontendUrl = new URL(configuredFrontendOrigin);
-    if (frontendUrl.hostname === "localhost" || frontendUrl.hostname === "127.0.0.1") {
-        for (const hostname of ["localhost", "127.0.0.1"]) {
-            const localUrl = new URL(frontendUrl);
-            localUrl.hostname = hostname;
-            allowedFrontendOrigins.add(localUrl.origin);
-        }
-    }
-} catch {
-    throw new Error("FRONTEND_URL must be a valid origin");
-}
+const allowedFrontendOrigins = getAllowedFrontendOrigins(
+    process.env.FRONTEND_URL,
+    process.env.NODE_ENV === "production"
+);
 
 app.use(cors({
     origin: (origin, callback) => {
