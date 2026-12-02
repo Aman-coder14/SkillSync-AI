@@ -81,6 +81,180 @@ test("aggregates persisted metrics using owner-scoped parameterized queries", as
     assert.equal(analytics.activities[0].href, "/dashboard#job-heading");
 });
 
+test("each dashboard query references its required schema relations", async () => {
+    const database = databaseFor();
+    await getDashboardAnalytics(userId, "all", database);
+
+    const expectedRelationsByQuery = {
+        resume: ["resumes"],
+        jobs: ["jobs"],
+        matches: ["jobs"],
+        interviews: ["interviews", "questions", "answers"],
+        "interview-trend": ["interviews", "questions", "answers"],
+        "interview-topics": ["interviews", "questions", "answers"],
+        "recent-interviews": ["interviews", "questions", "answers"],
+        coding: ["coding_interviews", "coding_submissions"],
+        "coding-trend": ["coding_submissions"],
+        "coding-topics": ["coding_submissions", "coding_interviews", "coding_problems"],
+        "code-reviews": ["code_reviews"],
+        "recent-code-reviews": ["code_reviews"],
+        activities: ["resumes", "jobs", "interviews", "coding_interviews", "code_reviews"]
+    };
+
+    assert.deepEqual(
+        database.calls.map((call) => call.tag).sort(),
+        Object.keys(expectedRelationsByQuery).sort()
+    );
+    for (const call of database.calls) {
+        for (const relation of expectedRelationsByQuery[call.tag]) {
+            assert.match(call.sql, new RegExp(`\\b(?:FROM|JOIN)\\s+${relation}\\b`, "i"), `${call.tag} must reference ${relation}`);
+        }
+    }
+});
+
+test("logs the query ID and missing relation without exposing database error details", async (t) => {
+    const diagnostics = [];
+    const originalConsoleError = console.error;
+    console.error = (message) => diagnostics.push(message);
+    t.after(() => { console.error = originalConsoleError; });
+
+    const database = {
+        async query(sql) {
+            const queryId = sql.match(/\/\* dashboard:([a-z-]+) \*\//)?.[1];
+            if (queryId === "coding-trend") {
+                throw Object.assign(new Error('relation "coding_submissions" does not exist'), {
+                    code: "42P01",
+                    detail: "private row data"
+                });
+            }
+            return result();
+        }
+    };
+
+    await assert.rejects(getDashboardAnalytics(userId, "all", database));
+    assert.deepEqual(diagnostics.map((message) => JSON.parse(message)), [{
+        queryId: "coding-trend",
+        sqlState: "42P01",
+        relation: "coding_submissions"
+    }]);
+    assert.doesNotMatch(diagnostics[0], /private row data/);
+});
+
+test("logs a missing column and schema without exposing the PostgreSQL error message", async (t) => {
+    const diagnostics = [];
+    const originalConsoleError = console.error;
+    console.error = (message) => diagnostics.push(message);
+    t.after(() => { console.error = originalConsoleError; });
+
+    const database = {
+        async query(sql) {
+            const queryId = sql.match(/\/\* dashboard:([a-z-]+) \*\//)?.[1];
+            if (queryId === "jobs") {
+                throw Object.assign(new Error('column "match_data" does not exist'), {
+                    code: "42703",
+                    schema: "public",
+                    detail: "private row data"
+                });
+            }
+            return result();
+        }
+    };
+
+    await assert.rejects(getDashboardAnalytics(userId, "all", database));
+    assert.deepEqual(diagnostics.map((message) => JSON.parse(message)), [{
+        queryId: "jobs",
+        sqlState: "42703",
+        schema: "public",
+        column: "match_data"
+    }]);
+    assert.doesNotMatch(diagnostics[0], /private row data/);
+});
+
+test("dashboard analytics queries execute against the isolated PostgreSQL schema", async (t) => {
+    if (process.env.SKILLSYNC_TEST_DATABASE !== "1" || !process.env.DATABASE_URL) {
+        t.skip("requires SKILLSYNC_TEST_DATABASE=1 and the isolated testing database URL");
+        return;
+    }
+
+    const { Pool } = require("pg");
+    const testPool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+    let client;
+    let queryQueue = Promise.resolve();
+    let transactionOpen = false;
+    try {
+        client = await testPool.connect();
+        await client.query("BEGIN READ ONLY");
+        transactionOpen = true;
+        const context = await client.query(
+            "SELECT current_schema() AS schema, current_setting('search_path') AS search_path"
+        );
+        assert.ok(context.rows[0].schema);
+        assert.match(context.rows[0].search_path, /public/);
+
+        const requiredRelations = [
+            "users", "resumes", "jobs", "interviews", "questions", "answers",
+            "coding_problems", "coding_test_cases", "coding_interviews", "coding_submissions",
+            "coding_execution_jobs", "coding_problem_public_metadata", "coding_sample_test_cases_public",
+            "code_reviews", "code_review_rate_limits"
+        ];
+        const inventory = await client.query(
+            "SELECT name, to_regclass(name) IS NOT NULL AS visible FROM unnest($1::text[]) AS relations(name)",
+            [requiredRelations]
+        );
+        assert.deepEqual(
+            inventory.rows.filter((row) => !row.visible).map((row) => row.name),
+            [],
+            "migrations 001-008 relations and views must resolve in the application search_path"
+        );
+
+        const migrationColumns = {
+            jobs: ["match_data", "match_resume_id", "match_updated_at"],
+            questions: ["source", "objective"],
+            coding_interviews: ["creation_idempotency_key", "creation_request_fingerprint"],
+            coding_execution_jobs: ["provider_submission_references"]
+        };
+        for (const [table, columns] of Object.entries(migrationColumns)) {
+            const result = await client.query(
+                `SELECT column_name
+                 FROM information_schema.columns
+                 WHERE table_schema = current_schema() AND table_name = $1 AND column_name = ANY($2::text[])`,
+                [table, columns]
+            );
+            assert.deepEqual(result.rows.map((row) => row.column_name).sort(), [...columns].sort(), `${table} migration columns`);
+        }
+
+        const seed = await client.query(
+            `SELECT COUNT(DISTINCT problem.id)::INTEGER AS problems,
+                    COUNT(test_case.id)::INTEGER AS cases,
+                    COUNT(test_case.id) FILTER (WHERE NOT test_case.is_hidden)::INTEGER AS samples,
+                    COUNT(test_case.id) FILTER (WHERE test_case.is_hidden)::INTEGER AS hidden
+             FROM coding_problems AS problem
+             LEFT JOIN coding_test_cases AS test_case ON test_case.problem_id = problem.id
+             WHERE problem.slug = ANY($1::TEXT[]) AND problem.version = 1`,
+            [["pair-sum-indices", "first-occurrence-search", "shortest-grid-route"]]
+        );
+        assert.deepEqual(seed.rows[0], { problems: 3, cases: 12, samples: 6, hidden: 6 });
+
+        const serialDatabase = {
+            query: (sql, values) => {
+                const result = queryQueue.then(() => client.query(sql, values));
+                queryQueue = result.then(() => undefined, () => undefined);
+                return result;
+            }
+        };
+        await getDashboardAnalytics("00000000-0000-4000-8000-000000000001", "all", serialDatabase);
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+    } finally {
+        await queryQueue;
+        if (client) {
+            if (transactionOpen) await client.query("ROLLBACK");
+            client.release();
+        }
+        await testPool.end();
+    }
+});
+
 test("returns explicit empty analytics when the user has no saved data", async () => {
     const analytics = await getDashboardAnalytics(userId, "all", databaseFor(), new Date("2026-07-14T12:00:00Z"));
     assert.equal(analytics.resume.total, 0);

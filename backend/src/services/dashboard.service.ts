@@ -169,6 +169,41 @@ function postgresSqlState(error: unknown): string | null {
     return typeof error.code === "string" && /^[0-9A-Z]{5}$/.test(error.code) ? error.code : null;
 }
 
+function postgresIdentifier(value: unknown): string | undefined {
+    return typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_$]{0,62}$/.test(value)
+        ? value
+        : undefined;
+}
+
+function postgresErrorDiagnostic(error: unknown): {
+    sqlState: string | null;
+    schema?: string;
+    relation?: string;
+    column?: string;
+    constraint?: string;
+} {
+    const sqlState = postgresSqlState(error);
+    if (typeof error !== "object" || error === null) return { sqlState };
+
+    const diagnostic: ReturnType<typeof postgresErrorDiagnostic> = { sqlState };
+    if ("schema" in error) diagnostic.schema = postgresIdentifier(error.schema);
+    if ("table" in error) diagnostic.relation = postgresIdentifier(error.table);
+    if ("column" in error) diagnostic.column = postgresIdentifier(error.column);
+    if ("constraint" in error) diagnostic.constraint = postgresIdentifier(error.constraint);
+
+    if ("message" in error && typeof error.message === "string") {
+        if (sqlState === "42P01" && !diagnostic.relation) {
+            const missingRelation = error.message.match(/^relation "([A-Za-z_][A-Za-z0-9_$]{0,62})" does not exist$/);
+            if (missingRelation) diagnostic.relation = missingRelation[1];
+        } else if (sqlState === "42703" && !diagnostic.column) {
+            const missingColumn = error.message.match(/^column "([A-Za-z_][A-Za-z0-9_$]{0,62})" does not exist$/);
+            if (missingColumn) diagnostic.column = missingColumn[1];
+        }
+    }
+
+    return diagnostic;
+}
+
 async function dashboardQuery<Row extends QueryResultRow>(
     database: Pick<Pool, "query">,
     queryId: DashboardQueryId,
@@ -178,7 +213,7 @@ async function dashboardQuery<Row extends QueryResultRow>(
     try {
         return await database.query<Row>(sql, [...parameters]);
     } catch (error) {
-        console.error(JSON.stringify({ queryId, sqlState: postgresSqlState(error) }));
+        console.error(JSON.stringify({ queryId, ...postgresErrorDiagnostic(error) }));
         throw error;
     }
 }
